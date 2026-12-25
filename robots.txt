@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://sayemrah02-ship-it.github.io/Insan_Anatomisi/sitemap.xml
