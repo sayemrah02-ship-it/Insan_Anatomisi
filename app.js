@@ -13,7 +13,7 @@ const scene=new THREE.Scene();scene.background=null;
 const camera=new THREE.PerspectiveCamera(33,1,.01,30);
 let renderer;
 try{renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,powerPreference:'high-performance'});}catch(e){renderer=new SoftwareRenderer({transparent:true});}
-renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.12;host.appendChild(renderer.domElement);
+renderer.setPixelRatio(Math.min(devicePixelRatio,matchMedia('(pointer: coarse)').matches?1.25:2)); renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.12;host.appendChild(renderer.domElement);
 const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.1;controls.minDistance=.035;controls.maxDistance=9;controls.target.set(0,.85,0);
 scene.add(new THREE.HemisphereLight(0xffffff,0xb9b2a9,2.0));
 const key=new THREE.DirectionalLight(0xfff6ed,2.25);key.position.set(3,4,5);scene.add(key);
@@ -35,6 +35,7 @@ if(/lung/.test(n))return 0xc98991;if(/liver/.test(n))return 0x794137;if(/kidney/
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const colorDots={skin:'#cd9e80',muscular:'#a15146',skeletal:'#d0b98f',organs:'#be777d',vascular:'#af3e46',nervous:'#c6a14e'};
 const catalog=new Map(),highCache=new Map(),hidden=new Set();
+const layerPromises=new Map();
 let photos={},wiki={},highIndex={},picked=null,activeKey=null,isolated=null,selectionSeq=0;
 let needsRender=true,motion=false,pointerActive=false,settleTimer;
 let wheelPreview=false,wheelTimer,wheelScale=1,wheelX=0,wheelY=0,wheelDistance=0;
@@ -152,8 +153,8 @@ function refreshCatalog(){
  if(!list.length){let p=document.createElement('p');p.className='empty';p.textContent='Eşleşen anatomik yapı bulunamadı.';parts.append(p)}
 }
 let searchTimer;search.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(refreshCatalog,70)};filter.onchange=refreshCatalog;
-checks.forEach(c=>c.addEventListener('change',()=>{isolated=null;update()}));
-document.querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{const p={body:['skin'],muscle:['muscular','skeletal'],bone:['skeletal'],organ:['organs'],nerve:['nervous']}[b.dataset.preset];checks.forEach(c=>c.checked=p.includes(c.dataset.layer));filter.value='all';isolated=null;update();refreshCatalog()});
+checks.forEach(c=>c.addEventListener('change',()=>{isolated=null;if(c.checked)ensureLayer(c.dataset.layer);update()}));
+document.querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{const p={body:['skin'],muscle:['muscular','skeletal'],bone:['skeletal'],organ:['organs'],nerve:['nervous']}[b.dataset.preset];checks.forEach(c=>c.checked=p.includes(c.dataset.layer));filter.value='all';for(const k of p)ensureLayer(k);isolated=null;update();refreshCatalog()});
 function reset(){finishWheel();clearHover();controls.target.set(0,.85,0);let aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.position.set(0,.85,Math.max(3.55,2.6/Math.max(aspect,.45)));controls.update()}
 document.querySelector('#reset').onclick=()=>{isolated=null;update();reset()};
 document.querySelector('#restore').onclick=()=>{hidden.clear();isolated=null;update()};
@@ -267,8 +268,19 @@ async function load(k){
  });gltf.scene.visible=checks.find(c=>c.dataset.layer===k).checked;
  preloadMotion(k);
 }
+async function ensureLayer(k){
+ if(layers[k])return layers[k];
+ if(!layerPromises.has(k))layerPromises.set(k,load(k).catch(e=>{
+  layerPromises.delete(k);
+  throw e;
+ }));
+ await layerPromises.get(k);
+ update();
+ refreshCatalog();
+ return layers[k];
+}
 const ray=new THREE.Raycaster();let down;
 renderer.domElement.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);
 renderer.domElement.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5)return;const r=renderer.domElement.getBoundingClientRect();ray.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1),camera);let m;if(software)m=renderer.pick(e.clientX,e.clientY);else{const visible=[];root.traverseVisible(o=>{if(o.isMesh)visible.push(o)});m=ray.intersectObjects(visible,false)[0]?.object}if(!m)return;selectStructure(toKey(m.userData.originalLayer||m.userData.layer,m.userData.name),false,m)});
 renderer.setAnimationLoop(()=>{const changed=controls.update();if(software&&wheelPreview)return;if(changed||needsRender){needsRender=false;renderer.render(scene,camera);showZoom()}});
-Promise.all([Promise.all(Object.keys(names).map(load)),fetch('./anatomy-wiki.json').then(r=>r.json()).then(x=>wiki=x).catch(()=>{}),fetch('./high-index.json').then(r=>r.json()).then(x=>highIndex=x).catch(()=>{}),fetch('./photo-catalog.json').then(r=>r.json()).then(x=>photos=x).catch(()=>{})]).then(()=>{update();refreshCatalog();loading.hidden=true;document.body.dataset.ready='true';const key='vascular|heart';if(catalog.has(key)){const clone=extras.children.find(m=>m.userData.name==='heart');selectStructure(key,false,clone)}}).catch(e=>{console.error(e);loading.textContent='Model yüklenemedi. Lütfen sayfayı yenileyin.'});
+Promise.all([Promise.all(checks.filter(c=>c.checked).map(c=>ensureLayer(c.dataset.layer))),fetch('./anatomy-wiki.json').then(r=>r.json()).then(x=>wiki=x).catch(()=>{}),fetch('./high-index.json').then(r=>r.json()).then(x=>highIndex=x).catch(()=>{}),fetch('./photo-catalog.json').then(r=>r.json()).then(x=>photos=x).catch(()=>{})]).then(()=>{update();refreshCatalog();loading.hidden=true;document.body.dataset.ready='true';const key='vascular|heart';if(catalog.has(key)){const clone=extras.children.find(m=>m.userData.name==='heart');selectStructure(key,false,clone)}}).catch(e=>{console.error(e);loading.textContent='Model yüklenemedi. Lütfen sayfayı yenileyin.'});
